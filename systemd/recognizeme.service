@@ -1,0 +1,22 @@
+[Unit]
+Description=RecognizeMe-Linux Face ID & t2-touchid Multiplexer
+After=kait2en-t2-touchid.service
+Wants=kait2en-t2-touchid.service
+
+[Service]
+Type=simple
+User=root
+SupplementaryGroups=video
+Environment=HOME=/var/lib/recognizeme
+ExecStart=@VENV_BIN@ --config /etc/recognizeme/config.toml daemon --idle-exit 5
+Restart=on-failure
+RestartSec=1
+
+RuntimeDirectory=recognizeme
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=recognizeme
+StateDirectoryMode=0755
+
+ReadWritePaths=-/run/t2-touchid /var/lib/recognizeme /run/recognizeme
+ProtectHome=read-only

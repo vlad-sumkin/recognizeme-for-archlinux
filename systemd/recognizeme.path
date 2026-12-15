@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for fprintd virtual device socket (RecognizeMe-Linux)
+
+[Path]
+PathExists=/run/recognizeme/fprint.sock
+MakeDirectory=yes
+DirectoryMode=0700
+Unit=recognizeme.service
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

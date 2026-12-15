@@ -1,0 +1,50 @@
+# RecognizeMe-Linux configuration (/etc/recognizeme/config.toml)
+
+[camera]
+device = "auto"
+width = 1280
+height = 720
+fps = 30
+open_retries = 20
+open_retry_delay_sec = 0.25
+warmup_frames = 3
+
+[recognition]
+similarity_threshold = 0.50
+required_matches = 2
+det_threshold = 0.55
+det_input_size = 320
+num_threads = 2
+
+[antispoof]
+liveness_threshold = 0.65
+min_face_px = 80
+min_sharpness = 25.0
+min_brightness = 22.0
+frozen_frame_diff = 0.35
+
+[security]
+max_failed_attempts = 5
+idle_timeout_sec = 20.0
+post_lock_cooldown_sec = 1.5
+require_absence_after_manual_lock = false
+require_display_on = true
+absence_sec = 1.5
+gradual_evolution = true
+evolution_alpha = 0.08
+anti_drift_floor = 0.82
+
+[mux]
+# "lockscreen" activates Face ID only when Noctalia lockscreen is active (recommended).
+# "all" activates Face ID for any fprintd prompt (including sudo/polkit).
+scope = "lockscreen"
+fprint_upstream_sock = "/run/recognizeme/fprint.sock"
+t2_downstream_sock = "/run/t2-touchid/fprint.sock"
+control_sock = "/run/recognizeme/control.sock"
+face_print_id = "recognizeme-face-v1"
+face_finger_name = "left-little-finger"
+target_user = "your-username"
+
+[paths]
+models_dir = "/var/lib/recognizeme/models"
+vault_dir = "/var/lib/recognizeme/vault"
