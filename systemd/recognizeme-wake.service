@@ -1,0 +1,11 @@
+[Unit]
+Description=Record last wake timestamp and pre-arm RecognizeMe-Linux
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mkdir -p -m 0700 /run/recognizeme && cut -d" " -f1 /proc/uptime > /run/recognizeme/.last-wake.tmp && mv -f /run/recognizeme/.last-wake.tmp /run/recognizeme/last-wake'
+ExecStartPost=-/usr/bin/systemctl start --no-block recognizeme.service
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

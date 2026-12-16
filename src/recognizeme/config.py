@@ -25,9 +25,9 @@ class CameraConfig:
     width: int = 1280
     height: int = 720
     fps: int = 30
-    open_retries: int = 20
-    open_retry_delay_sec: float = 0.25
-    warmup_frames: int = 3
+    open_retries: int = 25
+    open_retry_delay_sec: float = 0.15
+    warmup_frames: int = 1
 
 
 @dataclass
@@ -55,6 +55,7 @@ class SecurityConfig:
     post_lock_cooldown_sec: float = 1.5
     require_absence_after_manual_lock: bool = False
     require_display_on: bool = True
+    prestart_on_wake: bool = True
     absence_sec: float = 1.5
     gradual_evolution: bool = True
     evolution_alpha: float = 0.08

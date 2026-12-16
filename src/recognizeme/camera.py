@@ -113,9 +113,9 @@ class CameraCapture:
         width: int = 1280,
         height: int = 720,
         fps: int = 30,
-        open_retries: int = 20,
-        open_retry_delay_sec: float = 0.25,
-        warmup_frames: int = 3,
+        open_retries: int = 25,
+        open_retry_delay_sec: float = 0.15,
+        warmup_frames: int = 1,
         stop_event: Optional[threading.Event] = None,
     ) -> None:
         self.device = device

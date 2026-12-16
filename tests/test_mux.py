@@ -19,7 +19,7 @@ from recognizeme.mux import (
     send_control_command,
     send_fprint_command,
 )
-from recognizeme.session_state import is_display_on
+from recognizeme.session_state import is_display_on, read_recent_wake_ts, was_recent_wake
 from recognizeme.vault import TemplateVault
 
 
@@ -454,6 +454,123 @@ def test_mux_cancels_face_if_display_turns_off(tmp_path: Path) -> None:
             assert face_stopped.wait(timeout=2.0)
             # Session remains alive for Touch ID while display is off.
             assert is_unix_socket_listening(cfg.mux.t2_downstream_sock)
+    finally:
+        mux.stop()
+        mux_thread.join(timeout=2.0)
+
+
+def test_was_recent_wake(tmp_path: Path) -> None:
+    uptime = tmp_path / "uptime"
+    wake = tmp_path / "last-wake"
+    uptime.write_text("100.50 400.00\n", encoding="utf-8")
+
+    assert read_recent_wake_ts(wake, window_sec=20.0, uptime_file=uptime) is None
+    assert was_recent_wake(wake, window_sec=20.0, uptime_file=uptime) is False
+
+    wake.write_text("not-a-number\n", encoding="utf-8")
+    assert read_recent_wake_ts(wake, window_sec=20.0, uptime_file=uptime) is None
+    assert was_recent_wake(wake, window_sec=20.0, uptime_file=uptime) is False
+
+    wake.write_text("95.00\n", encoding="utf-8")
+    assert read_recent_wake_ts(wake, window_sec=20.0, uptime_file=uptime) == "95.00"
+    assert was_recent_wake(wake, window_sec=20.0, uptime_file=uptime) is True
+
+    wake.write_text("50.00\n", encoding="utf-8")
+    assert read_recent_wake_ts(wake, window_sec=20.0, uptime_file=uptime) is None
+    assert was_recent_wake(wake, window_sec=20.0, uptime_file=uptime) is False
+
+    wake.write_text("120.00\n", encoding="utf-8")
+    assert read_recent_wake_ts(wake, window_sec=20.0, uptime_file=uptime) is None
+    assert was_recent_wake(wake, window_sec=20.0, uptime_file=uptime) is False
+
+
+def test_mux_uses_last_wake_file_for_recent_wake(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    cfg.security.prestart_on_wake = False
+    vault = TemplateVault(cfg.paths.vault_dir)
+    vault.save_slot("primary", [np.ones(512, dtype=np.float32)])
+
+    now_uptime = Path("/proc/uptime").read_text(encoding="utf-8").split()[0]
+    (tmp_path / "last-wake").write_text(f"{now_uptime}\n", encoding="utf-8")
+
+    wake_flags: list[bool] = []
+
+    def verify_fn(_ev: threading.Event, is_recent_wake: bool) -> bool:
+        wake_flags.append(is_recent_wake)
+        return True
+
+    mux, mux_thread = _start_mux(cfg, _FakeEngine(vault, verify_fn), locked=True)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+            srv.bind(cfg.mux.fprint_upstream_sock)
+            srv.listen(4)
+            cmds = _collect_commands(srv, 2, timeout=3.0)
+        assert cmds == [b"INSERT recognizeme-face-v1", b"SCAN recognizeme-face-v1"]
+        assert wake_flags == [True]
+    finally:
+        mux.stop()
+        mux_thread.join(timeout=2.0)
+
+
+def test_mux_wake_prestart_adopts_running_worker_and_unlocks(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    cfg.security.prestart_on_wake = True
+    vault = TemplateVault(cfg.paths.vault_dir)
+    vault.save_slot("primary", [np.ones(512, dtype=np.float32)])
+
+    now_uptime = Path("/proc/uptime").read_text(encoding="utf-8").split()[0]
+    (tmp_path / "last-wake").write_text(f"{now_uptime}\n", encoding="utf-8")
+
+    calls = 0
+    started = threading.Event()
+    release = threading.Event()
+    wake_flags: list[bool] = []
+
+    def verify_fn(stop_ev: threading.Event, is_recent_wake: bool) -> bool:
+        nonlocal calls
+        calls += 1
+        wake_flags.append(is_recent_wake)
+        started.set()
+        release.wait(timeout=3.0)
+        return not stop_ev.is_set()
+
+    mux, mux_thread = _start_mux(cfg, _FakeEngine(vault, verify_fn), locked=True)
+    try:
+        # Verification must begin before fprint.sock is created.
+        assert started.wait(timeout=2.0)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+            srv.bind(cfg.mux.fprint_upstream_sock)
+            srv.listen(4)
+            time.sleep(0.1)
+            release.set()
+            cmds = _collect_commands(srv, 2, timeout=3.0)
+        assert cmds == [b"INSERT recognizeme-face-v1", b"SCAN recognizeme-face-v1"]
+        assert calls == 1
+        assert wake_flags == [True]
+    finally:
+        release.set()
+        mux.stop()
+        mux_thread.join(timeout=2.0)
+
+
+def test_mux_wake_prestart_skips_when_unlocked(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    cfg.security.prestart_on_wake = True
+    vault = TemplateVault(cfg.paths.vault_dir)
+    vault.save_slot("primary", [np.ones(512, dtype=np.float32)])
+
+    now_uptime = Path("/proc/uptime").read_text(encoding="utf-8").split()[0]
+    (tmp_path / "last-wake").write_text(f"{now_uptime}\n", encoding="utf-8")
+
+    called = threading.Event()
+
+    def verify_fn(_ev: threading.Event, _w: bool) -> bool:
+        called.set()
+        return True
+
+    mux, mux_thread = _start_mux(cfg, _FakeEngine(vault, verify_fn), locked=False)
+    try:
+        assert not called.wait(timeout=0.45)
     finally:
         mux.stop()
         mux_thread.join(timeout=2.0)

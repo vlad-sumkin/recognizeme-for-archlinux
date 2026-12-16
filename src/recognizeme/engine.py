@@ -80,7 +80,7 @@ class FaceEngine:
             paths = get_model_paths(self.config.paths.models_dir)
             threads = self.config.recognition.num_threads
             if self._embedder is None:
-                self._embedder = ArcFaceEmbedder(paths.embedder, num_threads=threads)
+                self._embedder = ArcFaceEmbedder(paths.embedder, num_threads=max(4, threads))
             if self._antispoof is None:
                 self._antispoof = MiniFasNetAntiSpoof(
                     paths.antispoof_v2,
@@ -248,13 +248,31 @@ class FaceEngine:
         if not templates or self.vault.load_state().locked_out:
             return False
 
+        missing = missing_models(self.config.paths.models_dir)
+        if missing:
+            raise FileNotFoundError(
+                f"Missing ONNX models in {self.config.paths.models_dir}: {missing}"
+            )
+
         sec = self.config.security
         if not is_recent_wake and sec.post_lock_cooldown_sec > 0:
             if stop_event.wait(timeout=sec.post_lock_cooldown_sec):
                 return False
 
-        self.ensure_detector_loaded()
-        assert self._detector is not None
+        preload_exc: list[BaseException] = []
+
+        def _preload() -> None:
+            try:
+                if is_recent_wake:
+                    self.ensure_loaded()
+                else:
+                    self.ensure_detector_loaded()
+            except BaseException as exc:
+                preload_exc.append(exc)
+
+        preload_thread = threading.Thread(target=_preload, name="model-preload", daemon=True)
+        preload_thread.start()
+
         deadline = time.monotonic() + sec.idle_timeout_sec
         frozen = FrozenFrameDetector(self.config.antispoof.frozen_frame_diff)
         match_streak = 0
@@ -266,6 +284,10 @@ class FaceEngine:
 
         try:
             with self._open_camera(stop_event=stop_event) as cam:
+                preload_thread.join()
+                if preload_exc:
+                    raise preload_exc[0]
+                assert self._detector is not None
                 if not is_recent_wake and sec.require_absence_after_manual_lock:
                     absent_since: Optional[float] = None
                     while not stop_event.is_set() and time.monotonic() < deadline:
@@ -317,7 +339,6 @@ class FaceEngine:
                                 )
                             self.vault.record_success(event=f"face:{verdict.matched_slot}")
                             return True
-                        stop_event.wait(timeout=0.05)
                     elif verdict.status in ("mismatch", "spoof", "frozen"):
                         no_face_since = None
                         match_streak = 0
@@ -345,4 +366,7 @@ class FaceEngine:
         except CameraOpenError as exc:
             log.warning("face: camera unavailable: %s", exc)
             return False
+        finally:
+            if preload_thread.is_alive():
+                preload_thread.join(timeout=2.0)
         return False

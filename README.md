@@ -13,7 +13,7 @@ Local 2D RGB face recognition with neural anti-spoofing and on-demand `fprintd` 
   - Recognition runs in a short-lived `verify-once` worker (`nice +5`) with two-stage lazy model loading and adaptive no-face frame pacing, immediately freeing all camera and ML memory upon unlock or cancellation.
 - **Hands-Free Lock-Screen & Coexistence**:
   - Races Face ID alongside `t2-touchid` (`libfprint` `virtual_device_storage` multiplexer) — whichever authenticates first unlocks immediately and cancels the other. Works standalone via `fprintd` on non-T2 Arch systems too.
-  - **Display-Power Aware**: Checks DRM DPMS/backlight (ignoring Apple Touch Bar `t2bdrm` nodes) so idle auto-lock on a blanked screen will not turn on the webcam or wake the display until you actually wake the screen.
+  - **Display-Power & Wake-Speed Aware**: Checks DRM DPMS/backlight (ignoring Apple Touch Bar `t2bdrm` nodes) so idle auto-lock on a blanked screen will not turn on the webcam or wake the display until you actually wake the screen. On resume (`recognizeme-wake.service`), bypasses the post-lock cooldown, overlaps parallel ONNX preloading with camera startup, and pre-starts verification while the screen is already locked.
   - **V4L2 Auto-Discovery**: Uses `VIDIOC_QUERYCAP` (`device = "auto"`) to find the real video-capture node across reboots and suspend/resume cycles.
 
 ## Requirements
@@ -32,7 +32,7 @@ sudo recognizeme enroll
 
 What `install.sh` does:
 1. Sets up the `.venv` via `uv sync` and downloads the 4 ONNX models into `/var/lib/recognizeme/models` (or copies cached models from `~/.local/share/recognizeme/models`).
-2. Installs `/etc/recognizeme/config.toml`, `recognizeme.path`, `recognizeme.service`, and the `fprintd` drop-in `zz-recognizeme.conf`.
+2. Installs `/etc/recognizeme/config.toml`, `recognizeme.path`, `recognizeme.service`, `recognizeme-wake.service`, and the `fprintd` drop-in `zz-recognizeme.conf`.
 3. Binds the virtual print slot (`left-little-finger`) in `fprintd` without touching existing fingerprints, and enables `fingerprint = true` in Noctalia if present.
 
 ## CLI Reference

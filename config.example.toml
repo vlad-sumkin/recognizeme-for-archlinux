@@ -5,9 +5,9 @@ device = "auto"
 width = 1280
 height = 720
 fps = 30
-open_retries = 20
-open_retry_delay_sec = 0.25
-warmup_frames = 3
+open_retries = 25
+open_retry_delay_sec = 0.15
+warmup_frames = 1
 
 [recognition]
 similarity_threshold = 0.50
@@ -29,6 +29,7 @@ idle_timeout_sec = 20.0
 post_lock_cooldown_sec = 1.5
 require_absence_after_manual_lock = false
 require_display_on = true
+prestart_on_wake = true
 absence_sec = 1.5
 gradual_evolution = true
 evolution_alpha = 0.08

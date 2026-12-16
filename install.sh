@@ -63,8 +63,11 @@ if [[ ! -f /etc/recognizeme/config.toml ]]; then
 else
     sed -i \
         -e 's|^device = "/dev/video1"$|device = "auto"|' \
-        -e 's/^open_retries = 15$/open_retries = 20/' \
-        -e 's/^open_retry_delay_sec = 0\.2$/open_retry_delay_sec = 0.25/' \
+        -e 's/^open_retries = 15$/open_retries = 25/' \
+        -e 's/^open_retries = 20$/open_retries = 25/' \
+        -e 's/^open_retry_delay_sec = 0\.2$/open_retry_delay_sec = 0.15/' \
+        -e 's/^open_retry_delay_sec = 0\.25$/open_retry_delay_sec = 0.15/' \
+        -e 's/^warmup_frames = 3$/warmup_frames = 1/' \
         -e 's/^det_input_size = 640$/det_input_size = 320/' \
         -e 's/^num_threads = 4$/num_threads = 2/' \
         -e 's/^idle_timeout_sec = 45\.0$/idle_timeout_sec = 20.0/' \
@@ -75,6 +78,7 @@ fi
 sed "s|@VENV_BIN@|$VENV_BIN|g" "$SCRIPT_DIR/systemd/recognizeme.service" > /etc/systemd/system/recognizeme.service
 chmod 0644 /etc/systemd/system/recognizeme.service
 install -m 0644 "$SCRIPT_DIR/systemd/recognizeme.path" /etc/systemd/system/recognizeme.path
+install -m 0644 "$SCRIPT_DIR/systemd/recognizeme-wake.service" /etc/systemd/system/recognizeme-wake.service
 rm -f /etc/systemd/system/fprintd.service.d/99-recognizeme.conf
 install -m 0644 "$SCRIPT_DIR/systemd/zz-recognizeme.conf" /etc/systemd/system/fprintd.service.d/zz-recognizeme.conf
 ln -sf "$VENV_BIN" /usr/local/bin/recognizeme
@@ -82,8 +86,8 @@ ln -sf "$VENV_BIN" /usr/local/bin/recognizeme
 pkill -f "fprintd-enroll -f left-little-finger" 2>/dev/null || true
 systemctl disable --now recognizeme.service 2>/dev/null || true
 systemctl daemon-reload
-systemctl reset-failed recognizeme.service recognizeme.path 2>/dev/null || true
-systemctl enable recognizeme.path
+systemctl reset-failed recognizeme.service recognizeme.path recognizeme-wake.service 2>/dev/null || true
+systemctl enable recognizeme.path recognizeme-wake.service
 systemctl restart recognizeme.path
 systemctl restart fprintd.service
 

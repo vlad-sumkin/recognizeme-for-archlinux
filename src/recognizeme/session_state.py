@@ -131,6 +131,35 @@ def is_display_on(
     return True
 
 
+def read_recent_wake_ts(
+    wake_file: Path = Path("/run/recognizeme/last-wake"),
+    window_sec: float = 20.0,
+    uptime_file: Path = Path("/proc/uptime"),
+) -> Optional[str]:
+    """Return wake timestamp token from last-wake if within window_sec, else None."""
+    wake_raw = _read_sysfs_str(wake_file)
+    uptime_raw = _read_sysfs_str(uptime_file)
+    if not wake_raw or not uptime_raw:
+        return None
+    try:
+        wake_token = wake_raw.split()[0]
+        wake_ts = float(wake_token)
+        now_ts = float(uptime_raw.split()[0])
+    except (ValueError, IndexError):
+        return None
+    delta = now_ts - wake_ts
+    return wake_token if 0.0 <= delta <= window_sec else None
+
+
+def was_recent_wake(
+    wake_file: Path = Path("/run/recognizeme/last-wake"),
+    window_sec: float = 20.0,
+    uptime_file: Path = Path("/proc/uptime"),
+) -> bool:
+    """Return True if wake timestamp written by recognizeme-wake.service is within window_sec."""
+    return read_recent_wake_ts(wake_file, window_sec, uptime_file) is not None
+
+
 def _check_logind_locked(target_user: str, timeout_sec: float = 1.5) -> bool:
     try:
         proc = subprocess.run(

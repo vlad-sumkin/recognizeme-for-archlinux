@@ -13,9 +13,10 @@ rm -f /etc/systemd/system/fprintd.service.d/99-recognizeme.conf
 rmdir --ignore-fail-on-non-empty /etc/systemd/system/fprintd.service.d 2>/dev/null || true
 
 systemctl disable --now recognizeme.path 2>/dev/null || true
+systemctl disable --now recognizeme-wake.service 2>/dev/null || true
 systemctl disable --now recognizeme.service 2>/dev/null || true
-rm -f /etc/systemd/system/recognizeme.path /etc/systemd/system/recognizeme.service
-rm -f /usr/local/bin/recognizeme
+rm -f /etc/systemd/system/recognizeme.path /etc/systemd/system/recognizeme.service /etc/systemd/system/recognizeme-wake.service
+rm -f /run/recognizeme/last-wake /run/recognizeme/.last-wake.tmp /usr/local/bin/recognizeme
 
 systemctl daemon-reload
 systemctl restart fprintd.service 2>/dev/null || true

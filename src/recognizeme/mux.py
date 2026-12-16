@@ -12,11 +12,18 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
 from .config import AppConfig
-from .session_state import SleepMonitor, is_display_on, is_noctalia_locked
+from .session_state import (
+    SleepMonitor,
+    is_display_on,
+    is_noctalia_locked,
+    read_recent_wake_ts,
+    was_recent_wake,
+)
 
 if TYPE_CHECKING:
     from .engine import FaceEngine
@@ -171,6 +178,17 @@ class _DirWatcher:
             self._wd = -1
 
 
+@dataclass
+class _PrestartJob:
+    wake_ts: str
+    stop_event: threading.Event
+    done_event: threading.Event
+    started_at: float
+    thread: Optional[threading.Thread] = None
+    matched: bool = False
+    matched_at: float = 0.0
+
+
 class FprintMultiplexer:
     """Races Face ID against t2-touchid on libfprint virtual_device_storage."""
 
@@ -269,21 +287,114 @@ class FprintMultiplexer:
             self._bind_armed.set()
             flag_path.unlink(missing_ok=True)
 
+    def _can_prestart_now(self) -> bool:
+        if not self.config.security.prestart_on_wake or self._bind_armed.is_set():
+            return False
+        if not _vault_list_slots(self.config.paths.vault_dir):
+            return False
+        if bool(_vault_load_state(self.config.paths.vault_dir).get("locked_out", False)):
+            return False
+        if self.config.security.require_display_on and not self.display_checker():
+            return False
+        if self.config.mux.scope == "all":
+            return True
+        return bool(self.lock_checker(self.config.mux.target_user))
+
+    def _start_prestart(self, wake_ts: str) -> _PrestartJob:
+        stop_ev = threading.Event()
+        done_ev = threading.Event()
+        job = _PrestartJob(
+            wake_ts=wake_ts,
+            stop_event=stop_ev,
+            done_event=done_ev,
+            started_at=time.monotonic(),
+        )
+
+        def _worker() -> None:
+            log.info("face: wake pre-start verification started (wake_ts=%s)", wake_ts)
+            if self.engine is not None:
+                matched = self.engine.verify_session(stop_ev, is_recent_wake=True)
+            else:
+                matched = self._run_verify_subprocess(stop_ev, True)
+            log.info(
+                "face: wake pre-start result matched=%s cancelled=%s",
+                matched,
+                stop_ev.is_set(),
+            )
+            if matched and not stop_ev.is_set() and not self._stop.is_set():
+                job.matched = True
+                job.matched_at = time.monotonic()
+            done_ev.set()
+
+        t = threading.Thread(target=_worker, name="face-prestart", daemon=True)
+        job.thread = t
+        t.start()
+        return job
+
+    def _cancel_prestart(self, job: Optional[_PrestartJob]) -> None:
+        if job is None:
+            return
+        job.stop_event.set()
+        if job.thread is not None and job.thread.is_alive():
+            job.thread.join(timeout=2.0)
+
     def run_forever(self) -> None:
         self._start_control_server()
         upstream_path = Path(self.config.mux.fprint_upstream_sock)
         _ensure_socket_dir(upstream_path)
         bind_flag = upstream_path.parent / "bind-armed"
+        wake_file = upstream_path.parent / "last-wake"
         watcher = _DirWatcher(upstream_path.parent)
         idle_since: Optional[float] = None
+        prestart: Optional[_PrestartJob] = None
+        prestart_wake_ts: Optional[str] = None
+        last_prestart_probe = 0.0
         try:
             while not self._stop.is_set():
                 self._check_bind_flag(bind_flag)
                 if not is_unix_socket_listening(upstream_path):
                     now = time.monotonic()
-                    if idle_since is None:
+                    if prestart is not None:
+                        expired = (now - prestart.started_at) >= 4.5
+                        done_unusable = prestart.done_event.is_set() and (
+                            not prestart.matched or (now - prestart.matched_at) >= 4.0
+                        )
+                        display_off = (
+                            self.config.security.require_display_on and not self.display_checker()
+                        )
+                        unlocked = False
+                        if self.config.mux.scope != "all" and (now - last_prestart_probe) >= 0.4:
+                            last_prestart_probe = now
+                            unlocked = not self.lock_checker(self.config.mux.target_user)
+                        if self._bind_armed.is_set() or expired or done_unusable or display_off or unlocked:
+                            log.info("face: cancelling stale/unneeded wake pre-start")
+                            self._cancel_prestart(prestart)
+                            prestart = None
+
+                    wake_ts: Optional[str] = None
+                    if (
+                        prestart is None
+                        and self.config.security.prestart_on_wake
+                        and not self._bind_armed.is_set()
+                    ):
+                        wake_ts = read_recent_wake_ts(wake_file, window_sec=3.5)
+                        if (
+                            wake_ts is not None
+                            and wake_ts != prestart_wake_ts
+                            and (now - last_prestart_probe) >= 0.2
+                        ):
+                            last_prestart_probe = now
+                            if self._can_prestart_now():
+                                log.info("face: wake pre-start triggered before fprint.sock")
+                                prestart = self._start_prestart(wake_ts)
+                                prestart_wake_ts = wake_ts
+
+                    if prestart is not None:
                         idle_since = now
-                    if self.idle_exit_sec > 0.0:
+                    elif idle_since is None:
+                        idle_since = now
+
+                    if self.idle_exit_sec > 0.0 and prestart is None:
                         remaining = self.idle_exit_sec - (now - idle_since)
                         if remaining <= 0.0:
                             if upstream_path.exists() and not is_unix_socket_listening(upstream_path):
@@ -293,6 +404,9 @@ class FprintMultiplexer:
                         wait_slice = min(0.5, remaining)
                     else:
                         wait_slice = 0.5
+
+                    if prestart is not None or (wake_ts is not None and wake_ts != prestart_wake_ts):
+                        wait_slice = min(wait_slice, 0.2)
 
                     if watcher.available:
                         if watcher.wait(timeout=wait_slice):
@@ -308,9 +422,13 @@ class FprintMultiplexer:
                 self._active_sessions += 1
                 try:
                     if self._bind_armed.is_set():
+                        self._cancel_prestart(prestart)
+                        prestart = None
                         self._handle_bind_session(upstream_path)
                     else:
-                        self._handle_session(upstream_path)
+                        job = prestart
+                        prestart = None
+                        self._handle_session(upstream_path, prestart=job)
                 finally:
                     self._active_sessions -= 1
                 if self._bind_armed.is_set():
@@ -318,10 +436,11 @@ class FprintMultiplexer:
                 self._wait_upstream_gone(upstream_path, timeout=3.0)
                 idle_since = time.monotonic()
         finally:
+            self._cancel_prestart(prestart)
             watcher.close()
             self.stop()
 
-    def _handle_session(self, upstream_path: Path) -> None:
+    def _handle_session(self, upstream_path: Path, prestart: Optional[_PrestartJob] = None) -> None:
         log.info("session: fprintd device open, arming Touch ID and Face ID")
         mux = self.config.mux
         t2_path = Path(mux.t2_downstream_sock)
@@ -373,6 +492,19 @@ class FprintMultiplexer:
                     cancel_face()
                     break
 
+        def deliver_face_win(worker_stop: threading.Event) -> None:
+            with upstream_lock:
+                if not winner_claimed.is_set():
+                    try:
+                        send_fprint_command(upstream_path, f"INSERT {mux.face_print_id}")
+                        time.sleep(0.02)
+                        send_fprint_command(upstream_path, f"SCAN {mux.face_print_id}")
+                        winner_claimed.set()
+                    except OSError:
+                        pass
+            stop_event.set()
+            worker_stop.set()
+
         def face_worker(worker_stop: threading.Event, recent_wake: bool) -> None:
             log.info("face: verification started (recent_wake=%s)", recent_wake)
             if self.engine is not None:
@@ -381,17 +513,7 @@ class FprintMultiplexer:
                 matched = self._run_verify_subprocess(worker_stop, recent_wake)
             log.info("face: verification result matched=%s cancelled=%s", matched, worker_stop.is_set())
             if matched and not worker_stop.is_set() and not stop_event.is_set():
-                with upstream_lock:
-                    if not winner_claimed.is_set():
-                        try:
-                            send_fprint_command(upstream_path, f"INSERT {mux.face_print_id}")
-                            time.sleep(0.05)
-                            send_fprint_command(upstream_path, f"SCAN {mux.face_print_id}")
-                            winner_claimed.set()
-                        except OSError:
-                            pass
-                stop_event.set()
-                worker_stop.set()
+                deliver_face_win(worker_stop)
 
         t2_thread: Optional[threading.Thread] = None
         face_thread: Optional[threading.Thread] = None
@@ -404,6 +526,55 @@ class FprintMultiplexer:
             t2_srv.settimeout(0.1)
             t2_thread = threading.Thread(target=t2_proxy_loop, name="t2-proxy", daemon=True)
             t2_thread.start()
+
+            if prestart is not None:
+                display_ok = (
+                    True
+                    if not self.config.security.require_display_on
+                    else self.display_checker()
+                )
+                lock_ok = (
+                    True
+                    if self.config.mux.scope == "all"
+                    else bool(self.lock_checker(self.config.mux.target_user))
+                )
+                done_unusable = prestart.done_event.is_set() and (
+                    not prestart.matched or (time.monotonic() - prestart.matched_at) > 4.0
+                )
+                if not display_ok or not lock_ok or done_unusable:
+                    self._cancel_prestart(prestart)
+                    prestart = None
+                else:
+                    face_stop = prestart.stop_event
+                    face_attempted = True
+                    adopted_job = prestart
+
+                    def _relay_prestart() -> None:
+                        while not adopted_job.done_event.is_set():
+                            if (
+                                stop_event.is_set()
+                                or self._stop.is_set()
+                                or adopted_job.stop_event.is_set()
+                            ):
+                                adopted_job.stop_event.set()
+                                return
+                            adopted_job.done_event.wait(timeout=0.05)
+                        fresh = (time.monotonic() - adopted_job.matched_at) <= 4.0
+                        if (
+                            adopted_job.matched
+                            and fresh
+                            and not adopted_job.stop_event.is_set()
+                            and not stop_event.is_set()
+                        ):
+                            deliver_face_win(adopted_job.stop_event)
+
+                    log.info("face: adopted in-flight wake pre-start worker")
+                    face_thread = threading.Thread(
+                        target=_relay_prestart,
+                        name="face-prestart-relay",
+                        daemon=True,
+                    )
+                    face_thread.start()
             while not stop_event.is_set() and not self._stop.is_set():
                 if not is_unix_socket_listening(upstream_path):
                     break
@@ -432,8 +603,10 @@ class FprintMultiplexer:
                 if face_thread is None and not face_attempted:
                     face_attempted = True
                     if self._should_run_face(stop_event) and not stop_event.is_set():
-                        recent_wake = saw_display_off or (
-                            self.sleep_monitor.is_recent_wake() if self.sleep_monitor else False
+                        recent_wake = (
+                            saw_display_off
+                            or was_recent_wake(upstream_path.parent / "last-wake")
+                            or (self.sleep_monitor.is_recent_wake() if self.sleep_monitor else False)
                         )
                         face_stop = threading.Event()
                         face_thread = threading.Thread(
@@ -457,6 +630,10 @@ class FprintMultiplexer:
             t2_path.unlink(missing_ok=True)
             if face_thread is not None:
                 face_thread.join(timeout=3.0)
+            if prestart is not None:
+                prestart.stop_event.set()
+                if prestart.thread is not None:
+                    prestart.thread.join(timeout=3.0)
             if t2_thread is not None:
                 t2_thread.join(timeout=1.0)
 
